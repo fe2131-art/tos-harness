@@ -1,0 +1,186 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Harness Open Source 3.3.0 (the project
+    # formerly called Gitness) is a self-hosted
+    # Git hosting platform in one container on
+    # your TerraMaster NAS: repositories, pull
+    # requests, code review, webhooks and a
+    # filesystem-backed artifact/container
+    # registry, in the web UI at
+    # http://<NAS>:18987/. Packaged unmodified
+    # from the upstream author's official
+    # Docker Hub image harness/harness:3.3.0,
+    # version-pinned for amd64 and arm64
+    # (verified from the Docker Hub API), not
+    # latest. One container with an embedded
+    # SQLite database; no external database or
+    # service is needed. Licence: Apache-2.0
+    # (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); Harness and
+    # Gitness are trademarks of their owner
+    # and the names are not used to endorse
+    # this package.
+    # Scope of this package, stated plainly:
+    # no Docker socket is passed into the
+    # container (socket access is effectively
+    # host root), so CI pipeline execution and
+    # Gitspaces cannot run in this package;
+    # pipeline definitions can be viewed but
+    # executions will fail to start. Git
+    # hosting over HTTP, pull requests, the
+    # registry and webhooks do not need the
+    # socket and are the supported functions.
+    image: harness/harness:3.3.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the whole app data folder is
+    # /data inside the container. It holds
+    # the SQLite database database.sqlite,
+    # the bare Git repositories, the registry
+    # storage under registry/, uploaded
+    # blobs under blobstore/, and the
+    # generated encryption secret file
+    # .encrypter-secret (mode 600, see the
+    # entrypoint below). Privacy: your source
+    # code, pull requests, registry artifacts
+    # and stored secrets live only in this
+    # folder; whoever can read the folder or
+    # its backups can read them, and deleting
+    # the folder deletes them. Back up the
+    # whole folder including
+    # .encrypter-secret: without that file
+    # the secrets stored in the database
+    # cannot be decrypted.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/data
+    # Web UI, REST API, Git over HTTP and the
+    # registry share this one published port:
+    # http://<NAS>:18987/ (3000 inside the
+    # container). Plain HTTP.
+    # Authentication: no fixed or default
+    # credential is packaged. On first start,
+    # open http://<NAS>:18987/ promptly and
+    # sign up: the first registered user
+    # becomes the administrator (upstream
+    # claim behaviour). As packaged,
+    # GITNESS_USER_SIGNUP_ENABLED=false, so
+    # sign-up is open only while no user
+    # exists yet and closes as soon as the
+    # first account is created; afterwards
+    # the administrator creates further users.
+    # Until you claim it, anyone who can
+    # reach the port could register first, so
+    # claim it immediately after installing
+    # and keep port 18987 on a trusted LAN
+    # only; never expose it to the internet
+    # or forward it through your router.
+    # Making spaces or repositories public is
+    # disabled as packaged
+    # (GITNESS_PUBLIC_RESOURCE_CREATION_ENABLED
+    # =false), so content requires sign-in.
+    # Git SSH (container port 3022) is not
+    # published and is disabled as packaged:
+    # this package publishes one port only,
+    # and clone/push over HTTP with a personal
+    # access token covers the Git workflow.
+    # Clone URLs shown in the UI may say
+    # localhost:3000; replace that with
+    # <NAS>:18987, or set GITNESS_URL_BASE to
+    # your NAS address in the TOS Docker
+    # Manager. To enable SSH instead, set
+    # GITNESS_SSH_ENABLE=true and
+    # GITNESS_SSH_SERVER_KEY_PATH=
+    # /data/ssh/gitness.rsa and publish a free
+    # host port to 3022 in the Docker
+    # Manager.
+    ports:
+      - "18987:3000"
+    # GITNESS_METRIC_ENABLED=false and
+    # DO_NOT_TRACK=1 turn off the upstream
+    # usage metrics that the image enables by
+    # default (endpoint
+    # https://stats.drone.ci/api/v1/gitness,
+    # with a PostHog submitter): as packaged
+    # nothing is sent there. Third-party API
+    # disclosure: the server contacts outside
+    # systems only for things you configure
+    # or trigger yourself, such as importing
+    # a repository from an external Git URL,
+    # delivering webhooks to URLs you set,
+    # or SMTP/OIDC sign-in if you configure
+    # them. On startup it also downloads
+    # the Drone plugin catalog zip from
+    # github.com (bradrydzewski/plugins);
+    # if that fails it only logs an error.
+    # HOME and the blob store are
+    # pinned inside /data so every write
+    # stays in the app data folder. The
+    # encryption secret is not set here: the
+    # entrypoint below generates it into
+    # /data on first start, so this file
+    # contains no credential.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/data
+      - GITNESS_USER_SIGNUP_ENABLED=false
+      - GITNESS_PUBLIC_RESOURCE_CREATION_ENABLED=false
+      - GITNESS_METRIC_ENABLED=false
+      - DO_NOT_TRACK=1
+      - GITNESS_SSH_ENABLE=false
+      - GITNESS_GITSPACE_ENABLE=false
+      - GITNESS_BLOBSTORE_BUCKET=/data/blobstore
+      - GITNESS_GIT_TMP_DIR=/data/tmp
+    # First start generates a random
+    # encryption secret (32 characters:
+    # 16 random bytes in hex; upstream
+    # requires exactly 32 bytes) into
+    # /data/.encrypter-secret with mode 600
+    # and reuses it on later starts; upstream
+    # encrypts stored secrets with it, and
+    # without it they would be kept
+    # unencrypted. The secret is never
+    # printed to the log. Then the upstream
+    # server binary is exec'd unchanged.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data/blobstore /data/tmp /data/registry
+        if [ ! -s /data/.encrypter-secret ]; then
+          head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > /data/.encrypter-secret
+          chmod 600 /data/.encrypter-secret
+        fi
+        GITNESS_ENCRYPTER_SECRET=$(cat /data/.encrypter-secret)
+        export GITNESS_ENCRYPTER_SECRET
+        exec /app/gitness server
+    # Runs as the unprivileged user 1000:1000
+    # from the start; no root phase. The
+    # image declares no user (which would
+    # default to root), so this package pins
+    # 1000:1000 explicitly. Everything the
+    # server writes is inside /data (the app
+    # data folder above: database, Git
+    # repositories, registry, blob store,
+    # tmp and cache), HOME is /data, and it
+    # listens on the unprivileged port 3000,
+    # so no root operation is needed. No
+    # privileged mode, host networking,
+    # devices or Docker socket are used.
+    user: "1000:1000"
+    healthcheck:
+      # The Alpine-based image ships busybox
+      # wget, and the server answers its own
+      # health endpoint once it is up.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/v1/system/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+x-app-meta:
+  web:
+    port: 18987
+    protocol: http
